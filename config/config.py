@@ -7,7 +7,6 @@ IMAGE_DIR = os.getenv("IMAGE_DIR") #cannot in the project !!!!
 IMG_SIZE = 224
 INPUT_CHANNELS = 1
 CHANNEL_SIZES = [16, 32, 64]
-#EPOCHS = 100
 EPOCHS=int(os.getenv("EPOCHS", "100"))
 BATCH_SIZE = 32
 PATH_MODEL="Model_CNN/xray_cnn_model.pth"

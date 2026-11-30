@@ -1,134 +1,172 @@
 # 🫁 X-Ray Analyzer
 
-An application for automatically analyzing chest X-ray images for signs of **pneumonia**, using a convolutional neural network (CNN) as a feature extractor combined with an **XGBoost** classifier for the final prediction. The project exposes a REST API (FastAPI) and a simple web interface (Streamlit) for uploading images and viewing the results. Educational project, not a diagnostic tool
+Multi-label detection of lung diseases on chest X-rays, trained on the [MIMIC-CXR-JPG](https://physionet.org/content/mimic-cxr-jpg/2.1.0/) dataset. A convolutional neural network (PyTorch) learns image features, and one **XGBoost** classifier per label produces the final probabilities. The project exposes a REST API (FastAPI) and a simple web interface (Streamlit). Educational project (Deep Learning Basics), **not a diagnostic tool**.
 
 ## Table of contents
 
 - [How it works](#how-it-works)
 - [Project architecture](#project-architecture)
 - [Requirements](#requirements)
-- [Running with Docker Compose (recommended)](#running-with-docker-compose-recommended)
-- [Running locally (without Docker)](#running-locally-without-docker)
+- [Data (MIMIC-CXR-JPG)](#data-mimic-cxr-jpg)
 - [Configuration (.env)](#configuration-env)
-- [Training the model](#training-the-model)
+- [Running locally (without Docker)](#running-locally-without-docker)
+- [Running with Docker Compose](#running-with-docker-compose)
+- [Training and logging](#training-and-logging)
 - [Using the API](#using-the-api)
 - [Tests](#tests)
 - [Repository structure](#repository-structure)
+- [Notes](#notes)
 
 ## How it works
 
-1. **Data** — X-ray images are automatically downloaded from the [Chest X-Ray Images (Pneumonia)](https://www.kaggle.com/datasets/paultimothymooney/chest-xray-pneumonia) dataset using `kagglehub`.
-2. **Preprocessing** — each image is converted to grayscale and resized to `224x224` (`DataLoader/Loader.py`).
-3. **CNN model** (`agent/XrayAgent.py`) — a convolutional neural network (PyTorch) acts as both a feature extractor and a base classifier, trained while accounting for class imbalance (`pos_weight` in `BCEWithLogitsLoss`).
-4. **XGBoost model** (`agent/XGBoostAgent.py`) — features extracted by the CNN are fed into an `XGBClassifier`, which produces the final prediction along with a confidence score.
-5. **API** (`server/api.py`, `server/server.py`) — a FastAPI endpoint accepts images, runs them through both models, and returns the result (`is_healthy`, `confidence`).
-6. **Frontend** (`frontend/`) — a Streamlit app lets you upload images, send them to the API, and view the analysis results.
+1. **Data**: MIMIC-CXR-JPG 2.1.0 tables (`split`, `metadata`, `chexpert`) are joined into one table. Only frontal views (AP/PA) are kept, and the official patient-level train/validate/test split is used, so no patient appears in two splits (`DataLoader/Loader.py`).
+2. **Labels**: 11 CheXpert labels (Atelectasis, Consolidation, Edema, Lung Lesion, Lung Opacity, No Finding, Pleural Effusion, Pleural Other, Pneumonia, Pneumothorax, Support Devices). Uncertain (-1) and missing labels are mapped to 0 (`UNCERTAIN_AS`, `MISSING_AS` in `config/config.py`). Images with a label from `DROP_LABELS` are removed together with those columns.
+3. **Preprocessing**: each image is converted to grayscale, enhanced with CLAHE and resized to `224x224`. Images are loaded lazily by a PyTorch `Dataset` (`DataLoader/XrayDataset.py`).
+4. **CNN** (`agent/XrayAgent.py`): convolutional feature extractor followed by adaptive average pooling and a linear head with one logit per label. Trained with `BCEWithLogitsLoss` and a per-label `pos_weight` to compensate for class imbalance. Early stopping on validation loss; the best model and the last checkpoint are saved.
+5. **XGBoost** (`agent/XGBoostAgent.py`): the pooled CNN features are fed into one `XGBClassifier` per label. Labels with only one class in the training set are skipped.
+6. **API** (`server/api.py`, `server/server.py`): accepts images and returns the probability of every label plus a summary.
+7. **Frontend** (`frontend/`): Streamlit app for uploading images and viewing the result.
 
 ## Project architecture
 
 ```
-Streamlit (frontend) ──HTTP──▶ FastAPI (server/api.py) ──▶ XrayAgent (CNN) ──▶ XGBoostAgent ──▶ result
+Streamlit (frontend) ──HTTP──▶ FastAPI (server/api.py) ──▶ XrayAgent (CNN features) ──▶ XGBoostAgent ──▶ result
                                                                     ▲
                                                                     │
-                                                    train/train.py (model training)
+                                            train/train.py (training) · train/sanity_check.py
 ```
 
 ## Requirements
 
-- Docker + Docker Compose **or** Python 3.12
-- A Kaggle account (to download the dataset via `kagglehub`)
-- A GPU is optional — the code automatically detects CUDA availability and falls back to CPU if unavailable
+- Python 3.12 **or** Docker + Docker Compose
+- Access to MIMIC-CXR-JPG (credentialed PhysioNet account and signed data use agreement)
+- A GPU is optional: the code uses CUDA when available and falls back to CPU otherwise
+- For downloading images: the [Google Cloud CLI](https://cloud.google.com/sdk/docs/install) (`gcloud`) and a Google Cloud project with billing enabled (the bucket is *requester pays*; a small sample costs very little)
 
-## Running with Docker Compose (recommended)
+## Data (MIMIC-CXR-JPG)
 
-1. Create a `.env` file in the project's root directory (see the [configuration section](#configuration-env)).
-2. Build and start all services:
+> **The data is licensed. Never commit images or tables to the repository** (they are in `.gitignore`) and do not share them.
+
+1. **Tables.** Download `mimic-cxr-2.0.0-split.csv.gz`, `mimic-cxr-2.0.0-metadata.csv.gz` and `mimic-cxr-2.0.0-chexpert.csv.gz` from PhysioNet into one folder and set `META_DIR` to it.
+2. **Images.** The images live in the PhysioNet requester-pays bucket `gs://mimic-cxr-jpg-2.1.0.physionet.org`. To fetch only the images used by a small experiment:
 
    ```bash
-   docker compose up --build
+   gcloud auth login
+   gcloud config set project <your-project-id>
+   python -m tools.download_sample
    ```
 
-   Compose will start three services in sequence:
+   The script uses `META_DIR`, `IMAGE_DIR`, `BILLING_PROJECT` and `MAX_TRAIN_ROWS` (> 0) from `.env` and downloads exactly the images that `split_data()` selects (train rows plus `MAX_TRAIN_ROWS // 5` validation and test rows). Files that are already present are skipped, so it can be re-run safely. Keep `IMAGE_DIR` outside the repository.
 
-   | Service    | Description                                                                                     | Port   |
-   |------------|--------------------------------------------------------------------------------------------------|--------|
-   | `train`    | Trains the CNN and XGBoost models if they don't already exist in the `Model_CNN`/`Model_XGB` volumes | —      |
-   | `api`      | Starts the FastAPI server with the prediction endpoint                                            | `5000` |
-   | `frontend` | Starts the Streamlit interface                                                                    | `8501` |
+## Configuration (.env)
 
-3. Once training finishes (the `train` service completes successfully), `api` will start, followed by `frontend`.
-4. Open your browser at `http://localhost:8501` to upload an X-ray image and see the result.
+Configuration is read from environment variables via `python-dotenv` (`config/config.py`). Copy `.env.example` to `.env` and fill it in:
 
-> Models and training history are stored in named Docker volumes (`models_cnn`, `models_xgb`, `history`, `kaggle_cache`), so running `docker compose up` again won't retrain the models from scratch.
+```env
+# Folder with the three MIMIC-CXR .csv.gz tables
+META_DIR=C:\Users\me\data\mimic_meta
+# Folder where images are stored (same layout as in the bucket: files/p10/p10000032/...)
+IMAGE_DIR=C:\Users\me\xray_images
+
+# Image download (tools/download_sample.py)
+BUCKET=gs://mimic-cxr-jpg-2.1.0.physionet.org
+BILLING_PROJECT=your-gcp-project-id
+
+# 0 = whole dataset; N = N training rows (validation/test = N // 5). Start small, e.g. 100
+MAX_TRAIN_ROWS=100
+# Upper limit of epochs (early stopping usually stops earlier)
+EPOCHS=5
+# DataLoader workers (set 0 on Windows if you see multiprocessing errors)
+NUM_WORKERS=2
+
+# Address the Streamlit frontend uses to reach the API
+BACKEND_URL=http://localhost:5000/
+```
+
+Do not wrap Windows paths in quotes. Other parameters (image size, channel sizes, labels, paths of saved models) are in `config/config.py`.
 
 ## Running locally (without Docker)
 
-1. Create and activate a virtual environment, then install the dependencies:
+1. Create a virtual environment and install dependencies. For a GPU, install the CUDA build of PyTorch first (see [pytorch.org](https://pytorch.org/get-started/locally/)).
 
    ```bash
    python -m venv .venv
-   source .venv/bin/activate    # Windows: .venv\Scripts\activate
+   .venv\Scripts\activate          # Linux/macOS: source .venv/bin/activate
    pip install -r requirements.txt
    ```
 
-2. Set up the `.env` file (see below).
-3. Train the models (if you don't already have them):
+2. Prepare the data and `.env` (see above).
+3. **Sanity check**: the network must be able to overfit a single batch. It writes `sanity_check.log`.
+
+   ```bash
+   python -m train.sanity_check
+   ```
+
+4. Train (writes models to `Model_CNN/` and `Model_XGB/`, logs to `History/`):
 
    ```bash
    python -m train.train
    ```
 
-4. Start the API:
+5. Look at the curves:
+
+   ```bash
+   tensorboard --logdir History/tb
+   ```
+
+6. Start the API and, in a second terminal, the frontend:
 
    ```bash
    uvicorn server.api:app --host 0.0.0.0 --port 5000
-   ```
-
-5. In a separate terminal, start the frontend:
-
-   ```bash
    streamlit run frontend/main_front.py
    ```
 
-## Configuration (.env)
+   Open `http://localhost:8501` and upload a chest X-ray.
 
-The project reads its configuration from environment variables via `python-dotenv` (`config/config.py`). Example `.env` file:
+## Running with Docker Compose
 
-```env
-# Kaggle API key required to download the dataset via kagglehub
-API_KEY=your_kaggle_key
-
-# Backend address the Streamlit frontend uses to reach the API
-# (automatically set to http://api:5000/ in Docker Compose)
-BACKEND_URL=http://localhost:5000/
-```
-
-Other model parameters (image size, number of epochs, model save paths, etc.) are defined in `config/config.py` and can be adjusted directly in the code.
-
-## Training the model
-
-The `train/train.py` script:
-
-1. Downloads the `chest-xray-pneumonia` dataset from Kaggle.
-2. Splits the data into training and test sets (`DataLoader.split_data`).
-3. Trains the CNN (`XrayAgent`) with loss-based early stopping.
-4. Saves the model weights (`Model_CNN/xray_cnn_model.pth`) and training metric plots (`History/plots/`).
-5. Trains an XGBoost classifier on features extracted by the CNN (`Model_XGB/xgb_model.joblib`).
-6. Saves the training history and evaluation results as JSON files in the `History/` directory.
-
-To run it:
+Docker needs access to the data, so `docker-compose.yml` mounts `META_DIR` and `IMAGE_DIR` from `.env` (read-only) into the `train` container as `/data/meta` and `/data/images`.
 
 ```bash
-python -m train.train
+docker compose down -v          # remove old model volumes (otherwise training is skipped)
+docker compose up --build
 ```
+
+| Service       | Description                                                                          | Port   |
+|---------------|--------------------------------------------------------------------------------------|--------|
+| `train`       | Trains the CNN and XGBoost if the models do not exist yet in the volumes             | none   |
+| `api`         | FastAPI server with the prediction endpoint (starts after `train` finishes)          | `5000` |
+| `frontend`    | Streamlit interface                                                                  | `8501` |
+| `tensorboard` | TensorBoard with the training logs                                                   | `6006` |
+
+Models and history are stored in named volumes (`models_cnn`, `models_xgb`, `history`), so a repeated `docker compose up` does not retrain. Use `docker compose down -v` to start over. Training in Docker runs on CPU; train on the GPU locally for larger experiments.
+
+## Training and logging
+
+`train/train.py`:
+
+1. Builds the dataset and splits it (`DataLoader.split_data`, optionally limited by `MAX_TRAIN_ROWS`).
+2. Counts positives per label and computes `pos_weight`.
+3. Trains the CNN with validation after every epoch and early stopping.
+4. Evaluates the best model on the test set (macro AUROC and F1, per-label AUROC).
+5. Trains and evaluates one XGBoost model per label on the CNN features.
+
+What is logged:
+
+| What                                   | Where                                                         |
+|----------------------------------------|---------------------------------------------------------------|
+| Plain-text training log                | `History/train.log`                                           |
+| Sanity check log                       | `sanity_check.log`                                            |
+| Train and validation curves (loss, macro AUROC, macro F1, per-label validation AUROC) | TensorBoard, `History/tb/` |
+| Hyperparameters and final metrics (`val_loss`, `val_auroc`, `best_epoch`) | TensorBoard, tab *HPARAMS*    |
+| History and test results of each run  | `History/history_<timestamp>.json`, `History/results_agent_<timestamp>.json` |
+| Best model and last checkpoint         | `Model_CNN/xray_cnn_model.pth`, `Model_CNN/checkpoint_last.pt` |
 
 ## Using the API
 
 ### `POST /make_predict`
 
-Accepts one or more image files (`multipart/form-data`, field `files`) and returns a list of predictions.
-
-**Example (curl):**
+Accepts one or more image files (`multipart/form-data`, field `files`) and returns one prediction per image.
 
 ```bash
 curl -X POST "http://localhost:5000/make_predict" \
@@ -136,50 +174,59 @@ curl -X POST "http://localhost:5000/make_predict" \
   -F "files=@path/to/image2.jpg"
 ```
 
-**Example response:**
+Example response (shortened):
 
 ```json
 [
   {
-    "is_healthy": true,
-    "confidence": 0.94
-  },
-  {
     "is_healthy": false,
-    "confidence": 0.88
+    "findings": {
+      "Atelectasis": 0.12,
+      "Edema": 0.71,
+      "No Finding": 0.08,
+      "Pleural Effusion": 0.64
+    },
+    "top_finding": "Edema",
+    "confidence": 0.71
   }
 ]
 ```
 
-If the models haven't been trained/loaded yet, the API returns a `503 Model is not available` error.
+- `findings`: probability of every label.
+- `is_healthy`: `true` when the probability of "No Finding" is at least 0.5.
+- `top_finding`: the most probable label other than "No Finding" and "Support Devices".
+- `confidence`: probability of `top_finding` (or of "No Finding" for a healthy image).
+
+If the models have not been trained or loaded, the API returns `503 Model is not available`.
 
 ## Tests
 
-The project includes a set of unit tests in the `test/` directory (covering the API, `DataLoader`, the CNN/XGBoost agents, and the training process, among others). Run them with:
+The `test/` directory contains unit and integration tests (API, data loader, CNN and XGBoost agents, training, sanity check, image downloader). They run on small synthetic MIMIC-like data and do not need the real dataset or a GPU:
 
 ```bash
-pytest
+python -m pytest test -q
 ```
 
 ## Repository structure
 
 ```
-Xray_Analyzer-main/
-├── agent/              # CNN model (XrayAgent) and XGBoost classifier (XGBoostAgent)
-├── config/              # Application configuration (environment variables, hyperparameters)
-├── DataLoader/          # Downloading and preprocessing data from the chest-xray-pneumonia dataset
-├── frontend/            # Streamlit-based user interface
-├── server/              # FastAPI-based API
-├── train/               # Model training script
-├── utils/               # Helper utilities (e.g. training metric plots)
-├── test/                # Unit tests (pytest)
-├── docker-compose.yml   # Service orchestration: train / api / frontend
-├── Dockerfile           # Base image for all services
-└── requirements.txt     # Python dependencies
+Xray_Analyzer/
+├── agent/              # CNN (XrayAgent) and XGBoost classifier (XGBoostAgent)
+├── config/             # Configuration (environment variables, hyperparameters, labels)
+├── DataLoader/         # MIMIC-CXR tables, preprocessing (Loader) and PyTorch dataset (XrayDataset)
+├── frontend/           # Streamlit user interface
+├── server/             # FastAPI API
+├── tools/              # download_sample.py: fetch a small image sample from the bucket
+├── train/              # train.py (training) and sanity_check.py (overfit one batch)
+├── test/               # Tests (pytest)
+├── docker-compose.yml  # Services: train / api / frontend / tensorboard
+├── Dockerfile          # Base image for all services
+└── requirements.txt    # Python dependencies
 ```
 
 ## Notes
 
-- In this project, the CNN model plays a dual role: it is trained on its own as a binary classifier, while its `feature_extractor` layer is also used as a feature extractor for XGBoost.
-- Class imbalance in the dataset is compensated for using the `pos_weight` parameter in the CNN's loss function.
-- Images uploaded via the API are temporarily saved to disk (`tempfile.TemporaryDirectory`) and processed the same way as training data, to keep preprocessing consistent.
+- The CNN is both a feature extractor and a base classifier: it is trained end to end, and its pooled features feed XGBoost.
+- Class imbalance is handled with per-label `pos_weight` in the loss.
+- Images uploaded through the API are processed the same way as training data (`DataLoader.process_image`) to keep preprocessing consistent.
+- MIMIC-CXR-JPG data must stay outside the repository and may be used only under the PhysioNet data use agreement.
