@@ -7,3 +7,5 @@ Model_XGB/
 History/
 config/meta/
 sanity_check.log
+__pycache__/
+*.pyc
