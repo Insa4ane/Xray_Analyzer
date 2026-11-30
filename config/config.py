@@ -3,11 +3,12 @@ from dotenv import load_dotenv, find_dotenv
 load_dotenv(find_dotenv())
 API_KEY = os.getenv("API_KEY")
 META_DIR = os.getenv("META_DIR")
-IMAGE_DIR = os.getenv("IMAGE_DIR")
+IMAGE_DIR = os.getenv("IMAGE_DIR") #cannot in the project !!!!
 IMG_SIZE = 224
 INPUT_CHANNELS = 1
 CHANNEL_SIZES = [16, 32, 64]
-EPOCHS = 100
+#EPOCHS = 100
+EPOCHS=os.getenv("EPOCHS", "100")
 BATCH_SIZE = 32
 PATH_MODEL="Model_CNN/xray_cnn_model.pth"
 PATH_XGB="Model_XGB/xgb_model.joblib"
@@ -29,5 +30,9 @@ UNCERTAIN_AS = 0.0
 MISSING_AS = 0.0
 NUM_LABELS = len(LABELS)
 NUM_WORKERS = int(os.getenv("NUM_WORKERS", "2"))
-PATH_CKPT = "Model_CNN/checkpoint_last.pt"
+PATH_CKPT =os.getenv("PATH_CKPT")
+
 SEED = 42
+MAX_TRAIN_ROWS = int(os.getenv("MAX_TRAIN_ROWS", "0"))  # 0 = cały zbiór; N = N wierszy treningowych (val/test = N // 5)
+BUCKET = os.getenv("BUCKET")
+BILLING_PROJECT = os.getenv("BILLING_PROJECT")  # projekt GCP rozliczany za bucket typu requester-pays

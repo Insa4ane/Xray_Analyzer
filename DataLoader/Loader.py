@@ -1,7 +1,7 @@
 import os
 import numpy as np
 from config.config import META_DIR, IMG_SIZE, CHECXPERT_FILE, SPLIT_FILE, META_FILE, DROP_LABELS, IMAGE_DIR, \
-    LABELS, MISSING_AS, UNCERTAIN_AS
+    LABELS, MISSING_AS, UNCERTAIN_AS, MAX_TRAIN_ROWS, SEED
 import cv2
 import logging
 import pandas as pd
@@ -63,6 +63,10 @@ class DataLoader:
         train=dataset[dataset["split"] == 'train']
         test=dataset[dataset["split"] == 'test']
         val=dataset[dataset["split"] == 'validate']
+        if MAX_TRAIN_ROWS:
+            train = train.sample(n=min(MAX_TRAIN_ROWS, len(train)), random_state=SEED)
+            val = val.sample(n=min(MAX_TRAIN_ROWS // 5, len(val)), random_state=SEED)
+            test = test.sample(n=min(MAX_TRAIN_ROWS // 5, len(test)), random_state=SEED)
         return train, val, test
 
     @staticmethod

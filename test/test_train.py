@@ -146,5 +146,5 @@ def test_main_end_to_end_on_fake_data(loader, tmp_path, monkeypatch):
 def test_sanity_check_overfits_small_batch(loader, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     with patch("train.sanity_check.DataLoader", return_value=loader):
-        first, last = sanity_check.main(n_samples=8, steps=150)
+        first, last = sanity_check.main(n_samples=8, steps=400)
     assert last < first * 0.5

@@ -6,3 +6,4 @@ Model_CNN/
 Model_XGB/
 History/
 config/meta/
+sanity_check.log

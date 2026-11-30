@@ -28,6 +28,8 @@ def dummy_agent(tmp_path):
     agent.path_history = str(tmp_path / "History")
     agent.feature_extractor = agent._build_feature_extractor()
     agent.classifier = agent._build_classifier()
+    agent.device = tc.device("cpu")  # unit tests must not depend on a GPU being present
+    agent.to(agent.device)
     return agent
 
 

@@ -9,7 +9,7 @@ import torch as tc
 from DataLoader.Loader import DataLoader
 from DataLoader.XrayDataset import XrayDataset
 from config.config import (IMG_SIZE, CHECXPERT_FILE, SPLIT_FILE, META_FILE, LABELS, DROP_LABELS, UNCERTAIN_AS)
-
+import os
 
 @pytest.fixture
 def loader_instance():
@@ -80,7 +80,7 @@ def test_load_image_joins_image_dir_and_path(loader_instance):
     loader_instance.image_dir = "root"
     with patch.object(DataLoader, "process_image", return_value="img") as mock_process:
         assert loader_instance.load_image("files/p10/x.jpg") == "img"
-    mock_process.assert_called_once_with("root/files/p10/x.jpg")
+    mock_process.assert_called_once_with(os.path.join("root", "files/p10/x.jpg"))
 
 
 def test_build_dataset_keeps_only_frontal_views(small_loader):
