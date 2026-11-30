@@ -1,6 +1,6 @@
 import logging
 import os
-
+from DataLoader.XrayDataset import XrayDataset
 from DataLoader.Loader import DataLoader
 from agent.XrayAgent import XrayAgent
 from agent.XGBoostAgent import XGBoostAgent
@@ -20,35 +20,37 @@ logging.basicConfig(
 def main():
     try:
         loader = DataLoader()
-        if not loader.path:
-            logging.error("Dataset path is empty")
-            return False
+        train, val, test = loader.split_data()
+        logging.info(f"Rows: train {len(train)}, val {len(val)}, test {len(test)}")
 
-        X_train, X_test, y_train, y_test, X_val, y_val = loader.split_data()
+        counts = loader.count_labels(train)
         agent = XrayAgent()
-        count = loader.count_training_images_per_class()
+        pos_weight = agent.compute_pos_weight(counts, agent.labels)
+        logging.info(f"Positives per label in train: {counts}")
 
-        history, result_agent = agent.run(X_train, X_val, X_test, y_train, y_val, y_test, count)
+        make = lambda df: XrayDataset(df, agent.labels, loader.load_image)
+        train_ds, val_ds, test_ds = make(train), make(val), make(test)
+
+        history, result_agent = agent.run(train_ds, val_ds, test_ds, pos_weight)
         if not (history and result_agent):
             logging.error("Training of XrayAgent failed")
             return False
-        logging.info(f"result agent: {result_agent}")
+        logging.info(f"result agent: macro AUROC {result_agent['auroc_macro']:.4f}")
 
         agent.save_model()
         if not agent.save_history_and_results(history, result_agent):
             logging.warning("History and results of XrayAgent were not saved")
 
         classifier = XGBoostAgent(agent)
-        result_xgb = classifier.run(X_train, X_test, y_train, y_test)
+        result_xgb = classifier.run(train_ds, test_ds)
         if not result_xgb:
             logging.error("Training of XGBoostAgent failed")
             return False
-        logging.info(f"Results XGB: {result_xgb}")
 
         classifier.save_model()
         return bool(classifier.save_results(result_xgb))
     except Exception as e:
-        logging.error(f"Something's gone wrong with train xgb. {e}")
+        logging.error(f"Something's gone wrong with train. {e}")
         return False
 
 

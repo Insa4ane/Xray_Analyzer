@@ -1,93 +1,97 @@
+import datetime
+import json
 import logging
 import os
-import datetime
 import joblib
-import xgboost as xgb
-import torch as tc
-from sympy.stats.rv import probability
-from torch.utils.data import DataLoader, TensorDataset
 import numpy as np
-from config.config import BATCH_SIZE, PATH_XGB, PATH_HISTORY
-from sklearn.metrics import precision_score, recall_score, f1_score, accuracy_score
-import json
+import torch as tc
+import xgboost as xgb
+from sklearn.metrics import roc_auc_score, f1_score
+from torch.utils.data import DataLoader
+
+from config.config import BATCH_SIZE, PATH_XGB, PATH_HISTORY, NUM_WORKERS, SEED
 
 
 class XGBoostAgent:
 
     def __init__(self, agent, **xgb_params):
         self.agent = agent
-        self.classifier = xgb.XGBClassifier(
-            eval_metric='logloss',
-            random_state=42,
-            **xgb_params
-        )
-        self.batch_size=BATCH_SIZE
-        self.path=PATH_XGB
-        self.path_history=PATH_HISTORY
-    def extract_features(self, X) -> np.ndarray:  #for xgboost
+        self.labels = agent.labels
+        self.xgb_params = {"eval_metric": "logloss", "random_state": SEED, **xgb_params}
+        self.classifiers = {}          # label -> fitted XGBClassifier (None if the label had one class only)
+        self.batch_size = BATCH_SIZE
+        self.path = PATH_XGB
+        self.path_history = PATH_HISTORY
+
+    def _features(self, X) -> np.ndarray:
         self.agent.eval()
-        dataset = TensorDataset(X)
-        dataloader = DataLoader(dataset, batch_size=self.batch_size, shuffle=False)
-        all_features = []
         with tc.no_grad():
-            for batch_X, in dataloader:
-                features = self.agent.feature_extractor(batch_X)
-                features_flattened = features.view(features.size(0), -1)
-                all_features.append(features_flattened.cpu().numpy())
-            return np.vstack(all_features)
+            f = self.agent.feature_extractor(X.to(self.agent.device))
+            return f.view(f.size(0), -1).cpu().numpy()
 
-    def train(self, X_train, y_train):
-        try:
-            X_features = self.extract_features(X_train)
-            if tc.is_tensor(y_train):
-                y_train = y_train.cpu().numpy().ravel()
-            else:
-                y_train=y_train.ravel()
-            self.classifier.fit(X_features, y_train)
-            logging.info(f"Trained XGBoost model")
-        except Exception as e:
-            logging.error(f"Something's gone wrong with train model. {e}")
-            return None
+    def extract_features(self, X) -> np.ndarray:
+        parts = [self._features(X[i:i + self.batch_size]) for i in range(0, len(X), self.batch_size)]
+        return np.vstack(parts)
 
-    def predict(self, X_test):
+    def extract_from_dataset(self, dataset):
+        loader = DataLoader(dataset, batch_size=self.batch_size, shuffle=False, num_workers=NUM_WORKERS)
+        feats, ys = [], []
+        for batch_X, batch_y in loader:
+            feats.append(self._features(batch_X))
+            ys.append(batch_y.numpy())
+        return np.vstack(feats), np.vstack(ys)
+
+    def train(self, features, y):
+        for i, label in enumerate(self.labels):
+            col = y[:, i]
+            if len(np.unique(col)) < 2:
+                logging.warning(f"Label '{label}' has one class in train set, XGBoost skipped for it")
+                self.classifiers[label] = None
+                continue
+            clf = xgb.XGBClassifier(**self.xgb_params)
+            clf.fit(features, col)
+            self.classifiers[label] = clf
+        logging.info("Trained XGBoost models (one per label)")
+
+    def predict_features(self, features) -> np.ndarray:
+        probs = np.zeros((len(features), len(self.labels)), dtype=np.float32)
+        for i, label in enumerate(self.labels):
+            clf = self.classifiers.get(label)
+            if clf is not None:
+                probs[:, i] = clf.predict_proba(features)[:, 1]
+        return probs
+
+    def predict(self, X) -> np.ndarray:
         try:
-            X_test_features = self.extract_features(X_test)
-            probabilities=self.classifier.predict_proba(X_test_features)
-            predictions = probabilities.argmax(axis=1)
-            confidences = probabilities.max(axis=1)
-            logging.info(f"Predicted XGBoost model")
-            return predictions, confidences
+            return self.predict_features(self.extract_features(X))
         except Exception as e:
             logging.error(f"Something's gone wrong with predict. {e}")
-            return None, None
+            return None
 
-    def evaluate(self, X_test, y_test):
-        X_test_features = self.extract_features(X_test)
-        predictions = self.classifier.predict(X_test_features)
-        if tc.is_tensor(y_test):
-            y_test = y_test.cpu().numpy().ravel()
-        else:
-            y_test=y_test.ravel()
-        return {
-            'accuracy': accuracy_score(y_test, predictions) * 100,
-            'precision': precision_score(y_test, predictions, zero_division=0),
-            'recall': recall_score(y_test, predictions, zero_division=0),
-            'f1': f1_score(y_test, predictions, zero_division=0)
-        }
+    def evaluate(self, features, y) -> dict:
+        probs = self.predict_features(features)
+        preds = (probs > 0.5).astype(int)
+        auroc, f1 = {}, {}
+        for i, label in enumerate(self.labels):
+            auroc[label] = (float(roc_auc_score(y[:, i], probs[:, i]))
+                            if len(np.unique(y[:, i])) == 2 else float("nan"))
+            f1[label] = float(f1_score(y[:, i], preds[:, i], zero_division=0))
+        valid = [v for v in auroc.values() if not np.isnan(v)]
+        return {"auroc": auroc, "f1": f1,
+                "auroc_macro": float(np.mean(valid)) if valid else 0.0,
+                "f1_macro": float(np.mean(list(f1.values())))}
+
     def save_model(self):
         try:
-            directory=os.path.dirname(self.path)
-            if not os.path.exists(directory):
-                os.makedirs(directory)
-
-            joblib.dump(self.classifier, self.path)
-            logging.info(f"Saved XGBoost model")
+            os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
+            joblib.dump(self.classifiers, self.path)
+            logging.info("Saved XGBoost models")
         except Exception as e:
             logging.error(f"Something's gone wrong with save model (XGBOOST) {e}")
 
     def load_model(self):
         try:
-            self.classifier = joblib.load(self.path)
+            self.classifiers = joblib.load(self.path)
             return True
         except Exception as e:
             logging.warning(f"Something's gone wrong with load model XGB. {e}")
@@ -95,27 +99,23 @@ class XGBoostAgent:
 
     def save_results(self, results):
         try:
-            if not os.path.exists(self.path_history):
-                os.makedirs(self.path_history)
-            time_stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-            path_xgb=os.path.join(self.path_history, f"results_xgb_{time_stamp}.json")
-            with open(path_xgb, 'w') as f:
+            os.makedirs(self.path_history, exist_ok=True)
+            stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+            with open(os.path.join(self.path_history, f"results_xgb_{stamp}.json"), "w") as f:
                 json.dump(results, f, indent=4)
-                logging.info(f"Saved XGBoost results")
-                return True
+            return True
         except Exception as e:
             logging.error(f"Something's gone wrong with save results. {e} in {self.path_history}")
             return False
 
-    def run(self, X_train, X_test, y_train, y_test):
+    def run(self, train_ds, test_ds):
         try:
+            X_train, y_train = self.extract_from_dataset(train_ds)
+            X_test, y_test = self.extract_from_dataset(test_ds)
             self.train(X_train, y_train)
-            results=self.evaluate(X_test, y_test)
-            logging.info(f"Results XGB: {results}")
+            results = self.evaluate(X_test, y_test)
+            logging.info(f"XGB test results: macro AUROC {results['auroc_macro']:.4f}")
             return results
         except Exception as e:
             logging.error(f"Something's gone wrong with train xgb. {e}")
             return None
-
-
-

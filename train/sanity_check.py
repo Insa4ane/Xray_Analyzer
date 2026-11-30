@@ -1,6 +1,10 @@
 import logging
+
 import torch as tc
+from torch.utils.data import DataLoader as TorchLoader
+
 from DataLoader.Loader import DataLoader
+from DataLoader.XrayDataset import XrayDataset
 from agent.XrayAgent import XrayAgent
 
 logging.basicConfig(
@@ -9,31 +13,37 @@ logging.basicConfig(
     handlers=[logging.StreamHandler(), logging.FileHandler("sanity_check.log")]
 )
 
-def main():
+
+def main(n_samples: int = 32, steps: int = 300):
     tc.manual_seed(42)
     loader = DataLoader()
-    X_train, X_test, y_train, y_test, X_val, y_val = loader.split_data()
-
+    train, _, _ = loader.split_data()
     agent = XrayAgent()
-    agent.eval()
+    agent.eval()  # dropout off - we want to memorise the batch
 
-    X = X_train[:32].to(agent.device)
-    y = y_train[:32].to(agent.device).view(-1, 1)
-    logging.info(f"Batch: {len(y)} zdjec, klasa 1: {int(y.sum().item())}, klasa 0: {int((1 - y).sum().item())}")
+    subset = train.sample(n=min(n_samples, len(train)), random_state=42)
+    ds = XrayDataset(subset, agent.labels, loader.load_image)
+    X, y = next(iter(TorchLoader(ds, batch_size=len(ds))))
+    X, y = X.to(agent.device), y.to(agent.device)
+    logging.info(f"Batch: {len(y)} images, positives per label: "
+                 f"{dict(zip(agent.labels, y.sum(0).int().tolist()))}")
 
     criterion = tc.nn.BCEWithLogitsLoss()
     optimizer = tc.optim.Adam(agent.parameters(), lr=1e-3)
-
-    for step in range(300):
+    first_loss = None
+    for step in range(steps):
         optimizer.zero_grad()
         logits = agent(X)
         loss = criterion(logits, y)
         loss.backward()
         optimizer.step()
-
-        if step % 10 == 0 or step == 299:
+        first_loss = first_loss if first_loss is not None else loss.item()
+        if step % 10 == 0 or step == steps - 1:
             acc = ((tc.sigmoid(logits) > 0.5).float() == y).float().mean().item() * 100
-            logging.info(f"step {step:3d} | loss {loss.item():.4f} | acc {acc:.1f}%")
+            logging.info(f"step {step:3d} | loss {loss.item():.4f} | label accuracy {acc:.1f}%")
+    logging.info(f"loss {first_loss:.4f} -> {loss.item():.4f}")
+    return first_loss, loss.item()
+
 
 if __name__ == "__main__":
     main()

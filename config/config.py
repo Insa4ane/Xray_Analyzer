@@ -3,7 +3,7 @@ from dotenv import load_dotenv, find_dotenv
 load_dotenv(find_dotenv())
 API_KEY = os.getenv("API_KEY")
 META_DIR = os.getenv("META_DIR")
-CATEGORIES = {"NORMAL":1, "PNEUMONIA":0}
+IMAGE_DIR = os.getenv("IMAGE_DIR")
 IMG_SIZE = 224
 INPUT_CHANNELS = 1
 CHANNEL_SIZES = [16, 32, 64]
@@ -24,5 +24,10 @@ LABELS = [
     "Pneumothorax", "Support Devices",
 ]
 
-# Kolumny opisowe zdjęcia (nie są etykietami)
 ID_COLUMNS = ["path", "dicom_id", "study_id", "subject_id", "split", "ViewPosition"]
+UNCERTAIN_AS = 0.0
+MISSING_AS = 0.0
+NUM_LABELS = len(LABELS)
+NUM_WORKERS = int(os.getenv("NUM_WORKERS", "2"))
+PATH_CKPT = "Model_CNN/checkpoint_last.pt"
+SEED = 42

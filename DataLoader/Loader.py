@@ -1,17 +1,16 @@
 import os
 import numpy as np
-import torch as tc
-from config.config import META_DIR, CATEGORIES, IMG_SIZE, CHECXPERT_FILE, SPLIT_FILE, META_FILE, DROP_LABELS
+from config.config import META_DIR, IMG_SIZE, CHECXPERT_FILE, SPLIT_FILE, META_FILE, DROP_LABELS, IMAGE_DIR, \
+    LABELS, MISSING_AS, UNCERTAIN_AS
 import cv2
-import random
 import logging
-from sklearn.model_selection import train_test_split
 import pandas as pd
 class DataLoader:
 
-    def __init__(self, is_required_to_download:bool = True):
+    def __init__(self):
         self.size=IMG_SIZE
         self.meta_dir=META_DIR #directory for metadata
+        self.image_dir = IMAGE_DIR
 
     #process image for pyspark
     def process_image(self, image_path:str, clipLimit=2.0, tileGridSize=(8,8)):
@@ -25,6 +24,9 @@ class DataLoader:
         except Exception as e:
             logging.warning(f"Warning! {e}")
             return None
+
+    def load_image(self, relative_path: str):
+        return self.process_image(os.path.join(self.image_dir or "", relative_path))
 
     def build_dataset(self):
         if self.meta_dir is None or not os.path.isdir(self.meta_dir):
@@ -47,8 +49,13 @@ class DataLoader:
         + "/s" + dataset["study_id"].astype(str)
         + "/" + dataset["dicom_id"] + ".jpg"
         )
-        dataset=dataset.drop(columns=DROP_LABELS)
-        return dataset
+        dataset = dataset[~(dataset[DROP_LABELS] == 1).any(axis=1)]
+        dataset = dataset.drop(columns=DROP_LABELS)
+        dataset[LABELS] = (dataset[LABELS]
+                           .fillna(MISSING_AS)
+                           .replace(-1.0, UNCERTAIN_AS)
+                           .astype(np.float32))
+        return dataset.reset_index(drop=True)
 
     def split_data(self): #main function
         dataset = self.build_dataset() #build dataset
@@ -58,34 +65,12 @@ class DataLoader:
         val=dataset[dataset["split"] == 'validate']
         return train, val, test
 
+    @staticmethod
+    def count_labels(train) -> dict:
+        counts = {label: int(train[label].sum()) for label in LABELS}
+        counts["n"] = len(train)
+        return counts
 
-    def prepare_for_training(self, dataset:list[list]):
-        X=[]
-        y=[]
-        try:
-            for img_array, label in dataset:
-                X.append(img_array)
-                y.append(label)
-            X = np.array(X).reshape(-1, 1, self.size, self.size)/255.0 #for pytorch (earlier, the 1 was the last (t have tought that I would use a tensorflow))
-            y=np.array(y)
-            if len(X)==len(y):
-                X=tc.tensor(X, dtype=tc.float32)
-                y=tc.tensor(y, dtype=tc.float32)
-                return X, y
-            else:
-                logging.error(f"Error! Długość X ({len(X)}) != długość y ({len(y)})")
-                return None, None
-        except Exception as e:
-            logging.error(f"Error! We cannot  {e}")
-            return None, None
-
-    def count_training_images_per_class(self) -> dict:
-        train_dir = os.path.join(self.path, 'chest_xray', 'train')
-        counted_photos = {}
-        for category in CATEGORIES:
-            folder_path = os.path.join(train_dir, category)
-            counted_photos[category] = len(os.listdir(folder_path))
-        return counted_photos
 
 
 

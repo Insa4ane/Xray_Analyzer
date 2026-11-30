@@ -2,7 +2,7 @@ import numpy as np
 from config.config import IMG_SIZE
 from torch.utils.data import Dataset
 import torch as tc
-import logging
+
 
 class XrayDataset(Dataset):
     def __init__(self, df, labels, image_loader):
@@ -10,7 +10,6 @@ class XrayDataset(Dataset):
         self.labels = labels
         self.image_loader = image_loader
         self.size = IMG_SIZE
-        pass
 
 
     def __len__(self):
@@ -20,6 +19,8 @@ class XrayDataset(Dataset):
     def __getitem__(self, idx):
         row=self.df.iloc[idx]
         img=self.image_loader(row['path'])
+        if img is None:
+            raise ValueError(f"Cannot read image {row['path']}")
         try:
             X = np.array(img).reshape(1, self.size, self.size) / 255.0
             y = row[self.labels].to_numpy(dtype=np.float32)
