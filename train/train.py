@@ -5,6 +5,7 @@ from DataLoader.Loader import DataLoader
 from agent.XrayAgent import XrayAgent
 from agent.XGBoostAgent import XGBoostAgent
 from config.config import PATH_HISTORY
+from DataLoader.ImageStore import prepare_images
 
 os.makedirs(PATH_HISTORY, exist_ok=True)
 logging.basicConfig(
@@ -21,6 +22,7 @@ def main():
     try:
         loader = DataLoader()
         train, val, test = loader.split_data()
+        image_loader, (train, val, test) = prepare_images(loader, train, val, test)
         logging.info(f"Rows: train {len(train)}, val {len(val)}, test {len(test)}")
 
         counts = loader.count_labels(train)
@@ -28,7 +30,7 @@ def main():
         pos_weight = agent.compute_pos_weight(counts, agent.labels)
         logging.info(f"Positives per label in train: {counts}")
 
-        make = lambda df: XrayDataset(df, agent.labels, loader.load_image)
+        make = lambda df: XrayDataset(df, agent.labels, image_loader)
         train_ds, val_ds, test_ds = make(train), make(val), make(test)
 
         history, result_agent = agent.run(train_ds, val_ds, test_ds, pos_weight)

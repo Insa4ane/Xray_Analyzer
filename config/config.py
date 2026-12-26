@@ -36,3 +36,5 @@ SEED = 42
 MAX_TRAIN_ROWS = int(os.getenv("MAX_TRAIN_ROWS", "0"))  # 0 = cały zbiór; N = N wierszy treningowych (val/test = N // 5)
 BUCKET = os.getenv("BUCKET")
 BILLING_PROJECT = os.getenv("BILLING_PROJECT")  # projekt GCP rozliczany za bucket typu requester-pays
+
+PROCESSED_DIR = os.getenv("PROCESSED_DIR")

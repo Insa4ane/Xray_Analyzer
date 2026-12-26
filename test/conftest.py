@@ -13,6 +13,7 @@ N_IMAGES = 24
 def no_worker_processes(monkeypatch):
     monkeypatch.setattr("config.config.NUM_WORKERS", 0)
     monkeypatch.setattr("agent.XGBoostAgent.NUM_WORKERS", 0)
+    monkeypatch.setattr("DataLoader.ImageStore.PROCESSED_DIR", None)
 
 @pytest.fixture
 def mimic_dirs(tmp_path, monkeypatch):
