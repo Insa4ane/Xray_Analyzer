@@ -48,24 +48,18 @@ def small_loader(small_meta_dir):
     return ld
 
 
-@patch("DataLoader.Loader.cv2.imread")
-@patch("DataLoader.Loader.cv2.resize")
-def test_process_image(mock_resize, mock_imread, loader_instance):
-    fake_img = np.zeros((300, 300), dtype=np.uint8)
-    fake_resized_img = np.zeros((224, 224), dtype=np.uint8)
-    mock_imread.return_value = fake_img
-    mock_resize.return_value = fake_resized_img
-    test_image_path = "fake/image.jpg"
-    result = loader_instance.process_image(test_image_path)
-
-    assert result is not None
-    assert np.array_equal(result, fake_resized_img)
-    mock_imread.assert_called_once_with(test_image_path, cv2.IMREAD_GRAYSCALE)
+def test_process_image_matches_old_pipeline(loader_instance, tmp_path):
+    path = str(tmp_path / "image.jpg")
+    cv2.imwrite(path, np.random.default_rng(0).integers(0, 256, (400, 300), dtype=np.uint8))
+    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+    expected = cv2.resize(clahe.apply(cv2.imread(path, cv2.IMREAD_GRAYSCALE)), (IMG_SIZE, IMG_SIZE))
+    assert np.array_equal(loader_instance.process_image(path), expected)
 
 
-@patch("DataLoader.Loader.cv2.imread", return_value=None)
-def test_process_image_unreadable_file_returns_none(mock_imread, loader_instance):
-    assert loader_instance.process_image("fake/broken.jpg") is None
+def test_process_image_unreadable_file_returns_none(loader_instance, tmp_path):
+    path = tmp_path / "broken.jpg"
+    path.write_bytes(b"this is not an image")
+    assert loader_instance.process_image(str(path)) is None
 
 
 def test_process_image_real_file(loader, mimic_dirs):

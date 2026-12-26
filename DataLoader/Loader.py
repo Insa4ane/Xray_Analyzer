@@ -2,9 +2,9 @@ import os
 import numpy as np
 from config.config import META_DIR, IMG_SIZE, CHECXPERT_FILE, SPLIT_FILE, META_FILE, DROP_LABELS, IMAGE_DIR, \
     LABELS, MISSING_AS, UNCERTAIN_AS, MAX_TRAIN_ROWS, SEED
-import cv2
 import logging
 import pandas as pd
+from DataLoader.preprocess import preprocess_bytes
 class DataLoader:
 
     def __init__(self):
@@ -13,14 +13,10 @@ class DataLoader:
         self.image_dir = IMAGE_DIR
 
     #process image for pyspark
-    def process_image(self, image_path:str, clipLimit=2.0, tileGridSize=(8,8)):
+    def process_image(self, image_path: str, clipLimit=2.0, tileGridSize=(8, 8)):
         try:
-            img_array = cv2.imread(image_path, cv2.IMREAD_GRAYSCALE)
-            if img_array is None:
-                return None
-            clahe = cv2.createCLAHE(clipLimit=clipLimit, tileGridSize=tileGridSize) #better contrast, if sth is not that way you want, you'll change parameters (e.g (10,10))
-            img_array = clahe.apply(img_array) #we apply the contrast
-            return cv2.resize(img_array, (self.size, self.size))
+            with open(image_path, "rb") as f:
+                return preprocess_bytes(f.read(), self.size, clipLimit, tileGridSize)
         except Exception as e:
             logging.warning(f"Warning! {e}")
             return None
