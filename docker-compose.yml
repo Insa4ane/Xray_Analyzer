@@ -2,13 +2,24 @@ services:
   train:
     build: .
     command: sh -c "if [ -f /app/Model_CNN/xray_cnn_model.pth ] && [ -f /app/Model_XGB/xgb_model.joblib ]; then echo 'Models already exist, skipping training'; else python -m train.train; fi"
+    shm_size: "2gb"
     volumes:
       - models_cnn:/app/Model_CNN
       - models_xgb:/app/Model_XGB
       - history:/app/History
-      - kaggle_cache:/root/.cache/kagglehub
+      - type: bind
+        source: ${META_DIR}
+        target: /data/meta
+        read_only: true
+      - type: bind
+        source: ${IMAGE_DIR}
+        target: /data/images
+        read_only: true
     env_file:
       - .env
+    environment:
+      - META_DIR=/data/meta
+      - IMAGE_DIR=/data/images
 
   api:
     build: .
@@ -19,7 +30,6 @@ services:
     volumes:
       - models_cnn:/app/Model_CNN
       - models_xgb:/app/Model_XGB
-      - kaggle_cache:/root/.cache/kagglehub
     ports:
       - "5000:5000"
     env_file:
@@ -49,4 +59,3 @@ volumes:
   models_cnn:
   models_xgb:
   history:
-  kaggle_cache:

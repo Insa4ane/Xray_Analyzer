@@ -1,104 +1,75 @@
 import os
 import numpy as np
-import torch as tc
-from config.config import PATH, CATEGORIES, IMG_SIZE
-import kagglehub
-import cv2
-import random
+from config.config import META_DIR, IMG_SIZE, CHECXPERT_FILE, SPLIT_FILE, META_FILE, DROP_LABELS, IMAGE_DIR, \
+    LABELS, MISSING_AS, UNCERTAIN_AS, MAX_TRAIN_ROWS, SEED
 import logging
-from sklearn.model_selection import train_test_split
+import pandas as pd
+from DataLoader.preprocess import preprocess_bytes
 class DataLoader:
 
-    def __init__(self, is_required_to_download:bool = True):
-        self.path=self.dataset_download() if is_required_to_download else None
+    def __init__(self):
         self.size=IMG_SIZE
+        self.meta_dir=META_DIR #directory for metadata
+        self.image_dir = IMAGE_DIR
 
-    @staticmethod
-    def dataset_download():
-        return kagglehub.dataset_download(PATH)
-
-    def process_image(self, image_path:str):
+    #process image for pyspark
+    def process_image(self, image_path: str, clipLimit=2.0, tileGridSize=(8, 8)):
         try:
-            img_array = cv2.imread(image_path, cv2.IMREAD_GRAYSCALE)
-            if img_array is None:
-                return None
-            return cv2.resize(img_array, (self.size, self.size))
+            with open(image_path, "rb") as f:
+                return preprocess_bytes(f.read(), self.size, clipLimit, tileGridSize)
         except Exception as e:
             logging.warning(f"Warning! {e}")
             return None
 
-    def build_dataset(self, base_directory:str): #function return vector if photo is normal return photo and 1, else photo and 0 ->it is set for AI agent
-        dataset=[]
-        for category, label in CATEGORIES.items():
-            category_path = os.path.join(base_directory, category)
-            if os.path.exists(category_path):
-                for file_name in os.listdir(category_path):
-                    img_path= os.path.join(category_path, file_name)
-                    img_array = self.process_image(img_path)
-                    if img_array is not None:
-                        dataset.append([img_array, label])
-            else:
-                logging.error(f"Category {category} is not exist")
-                raise FileNotFoundError(f"{category_path} is not exist")
-        random.shuffle(dataset)
-        return dataset
+    def load_image(self, relative_path: str):
+        return self.process_image(os.path.join(self.image_dir or "", relative_path))
+
+    def build_dataset(self):
+        if self.meta_dir is None or not os.path.isdir(self.meta_dir):
+            logging.error(f"Error! meta_dir '{self.meta_dir}' does not exist (set META_DIR in .env)")
+            raise FileNotFoundError(self.meta_dir)
+
+        chex=pd.read_csv(os.path.join(self.meta_dir, CHECXPERT_FILE))
+        split=pd.read_csv(os.path.join(self.meta_dir, SPLIT_FILE))
+        meta=pd.read_csv(os.path.join(self.meta_dir, META_FILE), usecols=["dicom_id", "ViewPosition"])
+        if chex.empty or split.empty or meta.empty:
+            logging.error(f"Error! {chex.shape} or {split.shape} or {meta.shape} are empty")
+            raise ValueError(f"{chex.shape} and {split.shape} or {meta.shape} are empty")
+        merge=pd.merge(split, meta, on='dicom_id')
+        merge=merge[merge["ViewPosition"].isin(['AP', 'PA'])]
+        dataset=pd.merge(merge, chex, on=['study_id', 'subject_id']) #merged arrays
+        subject = dataset["subject_id"].astype(str)
+        dataset['path']= (
+                "files/p" + subject.str[:2]
+        + "/p" + subject
+        + "/s" + dataset["study_id"].astype(str)
+        + "/" + dataset["dicom_id"] + ".jpg"
+        )
+        dataset = dataset[~(dataset[DROP_LABELS] == 1).any(axis=1)]
+        dataset = dataset.drop(columns=DROP_LABELS)
+        dataset[LABELS] = (dataset[LABELS]
+                           .fillna(MISSING_AS)
+                           .replace(-1.0, UNCERTAIN_AS)
+                           .astype(np.float32))
+        return dataset.reset_index(drop=True)
 
     def split_data(self): #main function
-        train_dir = os.path.join(self.path,'chest_xray', 'train')
-        test_dir = os.path.join(self.path,'chest_xray', 'test')
-        train = self.build_dataset(train_dir)
-        test = self.build_dataset(test_dir)
+        dataset = self.build_dataset() #build dataset
+        #split for train/test sets
+        train=dataset[dataset["split"] == 'train']
+        test=dataset[dataset["split"] == 'test']
+        val=dataset[dataset["split"] == 'validate']
+        if MAX_TRAIN_ROWS:
+            train = train.sample(n=min(MAX_TRAIN_ROWS, len(train)), random_state=SEED)
+            val = val.sample(n=min(MAX_TRAIN_ROWS // 5, len(val)), random_state=SEED)
+            test = test.sample(n=min(MAX_TRAIN_ROWS // 5, len(test)), random_state=SEED)
+        return train, val, test
 
-        if not train or not test:
-            logging.error(f"Error! {train} or {test} or both are empty")
-            raise FileNotFoundError(f"{train} and {test} are empty")
-
-        result_test = self.prepare_for_training(test)
-        result_train = self.prepare_for_training(train)
-
-        if result_test is None or result_train is None:
-            logging.error("Error! prepare_for_training failed for train and/or test set")
-            raise ValueError("prepare_for_training returned None for train and/or test set")
-
-        X_test, y_test = result_test
-        X_train, y_train = result_train
-        X_train, X_val, y_train, y_val = train_test_split(
-            X_train, y_train,
-            test_size=0.15,
-            stratify=y_train,
-            random_state=42
-        )
-        return X_train, X_test, y_train, y_test, X_val, y_val
-
-    def prepare_for_training(self, dataset:list[list]):
-        X=[]
-        y=[]
-        try:
-            for img_array, label in dataset:
-                X.append(img_array)
-                y.append(label)
-            X = np.array(X).reshape(-1, 1, self.size, self.size)/255.0 #for pytorch (earlier, the 1 was the last (t have tought that I would use a tensorflow))
-            y=np.array(y)
-            if len(X)==len(y):
-                X=tc.tensor(X, dtype=tc.float32)
-                y=tc.tensor(y, dtype=tc.float32)
-                return X, y
-            else:
-                logging.error(f"Error! Długość X ({len(X)}) != długość y ({len(y)})")
-                return None, None
-        except Exception as e:
-            logging.error(f"Error! We cannot  {e}")
-            return None, None
-
-    def count_training_images_per_class(self) -> dict:
-        train_dir = os.path.join(self.path, 'chest_xray', 'train')
-        counted_photos = {}
-        for category in CATEGORIES:
-            folder_path = os.path.join(train_dir, category)
-            counted_photos[category] = len(os.listdir(folder_path))
-        return counted_photos
-
-
+    @staticmethod
+    def count_labels(train) -> dict:
+        counts = {label: int(train[label].sum()) for label in LABELS}
+        counts["n"] = len(train)
+        return counts
 
 
 

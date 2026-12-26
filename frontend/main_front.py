@@ -16,11 +16,11 @@ def main():
                     st.image(image,width='stretch')
                 with col2:
                     if result['is_healthy']:
-                        st.success("Zdrowe pluca")
+                        st.success("Brak zmian (No Finding)")
                     else:
-                        st.error("Chore pluca (pneumonia)")
-                    if result['confidence']:
-                         st.metric("Pewnosc", f"{result['confidence']*100}%")
+                        st.error(f"Najbardziej prawdopodobne: {result['top_finding']}")
+                    st.metric("Pewnosc", f"{result['confidence'] * 100:.1f}%")
+                    st.bar_chart(result['findings'])
 
 if __name__ == "__main__":
     main()

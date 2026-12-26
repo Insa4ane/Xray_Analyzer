@@ -13,7 +13,11 @@ from PIL import Image
 import torch as tc
 class PredictionResponse(BaseModel):
     is_healthy: bool
+    findings: dict[str, float]
+    top_finding: str
     confidence: float
+
+NON_DISEASE = ("No Finding", "Support Devices")
 
 class Server:
     def __init__(self):
@@ -39,24 +43,37 @@ class Server:
 
     def predict(self, uploaded_files):
         try:
-            dataset=[]
+            dataset = []
             with tempfile.TemporaryDirectory() as tmp_dir:
                 directories = self._get_directories(uploaded_files, tmp_dir)
-                if directories:
-                    loader=DataLoader(is_required_to_download=False)
-                    for directory in directories:
-                        image_tmp=loader.process_image(directory)
-                        if image_tmp is not None:
-                            dataset.append(image_tmp)
-                    X = np.array(dataset).reshape(-1, 1, self.agent.size, self.agent.size)/255.0
-                    X=tc.tensor(X, dtype=tc.float32)
-                    predictions, proba=self.classifier.predict(X)
-                    return [PredictionResponse(is_healthy=bool(pred == 1), confidence=float(conf)) for pred, conf in zip(predictions, proba)]
-                else:
+                if not directories:
                     return []
+                loader = DataLoader()
+                for directory in directories:
+                    image_tmp = loader.process_image(directory)
+                    if image_tmp is not None:
+                        dataset.append(image_tmp)
+            if not dataset:
+                return []
+            X = np.array(dataset).reshape(-1, 1, self.agent.size, self.agent.size) / 255.0
+            X = tc.tensor(X, dtype=tc.float32)
+            probs = self.classifier.predict(X)
+            if probs is None:
+                return None
+            return [self._to_response(row) for row in probs]
         except Exception as e:
             logging.error(f"We cannot predict {e}")
             return None
+    def _to_response(self, row):
+        findings = {label: float(p) for label, p in zip(self.agent.labels, row)}
+        healthy = findings.get("No Finding", 0.0) >= 0.5
+        diseases = {l: p for l, p in findings.items() if l not in NON_DISEASE}
+        if healthy or not diseases:
+            top, conf = "No Finding", findings.get("No Finding", 0.0)
+        else:
+            top = max(diseases, key=diseases.get)
+            conf = diseases[top]
+        return PredictionResponse(is_healthy=healthy, findings=findings, top_finding=top, confidence=conf)
 
     @staticmethod
     def _get_directories(uploaded_files, tmp_dir):
