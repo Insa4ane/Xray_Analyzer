@@ -50,7 +50,7 @@ def test_extract_features(xgb_agent):
 
 def test_extract_features_shape_real_network(xgb_agent):
     f = xgb_agent.extract_features(tc.rand(5, 1, IMG_SIZE, IMG_SIZE))   # 5 images -> 2 batches of size 4
-    assert f.shape == (5, 64 * 16)
+    assert f.shape == (5, 512)
 
 
 @patch('agent.XGBoostAgent.xgb.XGBClassifier')

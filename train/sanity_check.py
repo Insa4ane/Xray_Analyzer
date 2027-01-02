@@ -20,7 +20,10 @@ def main(n_samples: int = 32, steps: int = 300):
     train, _, _ = loader.split_data()
     image_loader, (train,) = prepare_images(loader, train)
     agent = XrayAgent()
-    agent.eval()  # dropout off - we want to memorise the batch
+    agent.train()
+    for m in agent.modules():
+        if isinstance(m, (tc.nn.Dropout, tc.nn.Dropout2d)):
+            m.eval()
 
     subset = train.sample(n=min(n_samples, len(train)), random_state=42)
     ds = XrayDataset(subset, agent.labels, image_loader)

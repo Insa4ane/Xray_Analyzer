@@ -19,7 +19,7 @@ def dummy_agent(tmp_path):
     """Small agent (64x64 images, 2 labels) writing everything to tmp_path."""
     agent = XrayAgent(labels=TWO)
     agent.input_channels = 1
-    agent.channel_sizes = [16, 32]
+    agent.channel_sizes = [64, 128, 256, 512]
     agent.size = 64
     agent.epochs = 5
     agent.num_workers = 0
@@ -61,37 +61,30 @@ def test_agent_default_labels():
 
 
 def test_build_feature_extractor(dummy_agent):
-    dummy_agent.channel_sizes = [32, 64, 128]
     feature_extractor = dummy_agent._build_feature_extractor()
 
     assert isinstance(feature_extractor, tc.nn.Sequential)
-    assert len(feature_extractor) == 10                       # 3 x (Conv, ReLU, Dropout2d) + AdaptiveAvgPool2d
-
     assert isinstance(feature_extractor[0], tc.nn.Conv2d)
-    assert feature_extractor[0].in_channels == 1
-    assert feature_extractor[0].out_channels == 32
-    assert feature_extractor[0].kernel_size == (3, 3)
-
-    assert isinstance(feature_extractor[1], tc.nn.ReLU)
-    assert isinstance(feature_extractor[2], tc.nn.Dropout2d)
-
-    assert isinstance(feature_extractor[3], tc.nn.Conv2d)
-    assert feature_extractor[3].in_channels == 32
-    assert feature_extractor[3].out_channels == 64
-
+    assert feature_extractor[0].in_channels == 1                 # grayscale, not RGB
     assert isinstance(feature_extractor[-1], tc.nn.AdaptiveAvgPool2d)
+
+    feature_extractor.eval()
+    with tc.no_grad():
+        out = feature_extractor(tc.randn(2, 1, 64, 64))
+    assert out.shape == (2, 512, 1, 1)
 
 
 def test_build_classifier(dummy_agent):
     classifier = dummy_agent._build_classifier()
 
     assert isinstance(classifier, tc.nn.Sequential)
-    assert len(classifier) == 2
+    assert len(classifier) == 3
 
     assert isinstance(classifier[0], tc.nn.Flatten)
-    assert isinstance(classifier[1], tc.nn.Linear)
-    assert classifier[1].in_features == 32 * dummy_agent.pool_size ** 2   # last channel size * 4 * 4
-    assert classifier[1].out_features == 2                                 # one logit per label
+    assert isinstance(classifier[1], tc.nn.Dropout)
+    assert isinstance(classifier[2], tc.nn.Linear)
+    assert classifier[2].in_features == 512 * dummy_agent.pool_size ** 2
+    assert classifier[2].out_features == 2                       # one logit per label
 
 
 def test_forward_pass(dummy_agent):

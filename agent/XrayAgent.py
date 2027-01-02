@@ -2,7 +2,7 @@ import datetime
 import json
 import logging
 import os
-
+from torchvision.models import resnet18, ResNet18_Weights
 import numpy as np
 import torch as tc
 from sklearn.metrics import roc_auc_score, f1_score
@@ -24,7 +24,7 @@ class XrayAgent(tc.nn.Module):
         self.size = IMG_SIZE
         self.epochs = EPOCHS
         self.device = tc.device("cuda" if tc.cuda.is_available() else "cpu")
-        self.pool_size = 4  # AdaptiveAvgPool -> fixed 4x4 map, so features = channels * 16 regardless of image size
+        self.pool_size = 1
         self.feature_extractor = self._build_feature_extractor()
         self.classifier = self._build_classifier()
         self.batch_size = BATCH_SIZE
@@ -49,23 +49,22 @@ class XrayAgent(tc.nn.Module):
             "dropout": 0.3,
             "img_size": self.size,
             "num_labels": self.num_labels,
+            "model": "resnet18",
         }
         self.tb_dir = None
 
     def _build_feature_extractor(self):
-        layers = []
-        current_in_c = self.input_channels
-        for out_c in self.channel_sizes:
-            layers.append(tc.nn.Conv2d(current_in_c, out_c, kernel_size=3, stride=2, padding=1))
-            layers.append(tc.nn.ReLU())
-            layers.append(tc.nn.Dropout2d(p=0.3))
-            current_in_c = out_c
-        layers.append(tc.nn.AdaptiveAvgPool2d(self.pool_size))
-        return tc.nn.Sequential(*layers)
+        net = resnet18(weights=ResNet18_Weights.DEFAULT)
+        conv = tc.nn.Conv2d(1, 64, kernel_size=7, stride=2, padding=3, bias=False)
+        conv.weight.data = net.conv1.weight.data.sum(dim=1, keepdim=True)  # RGB -> 1 kanał
+        net.conv1 = conv
+        return tc.nn.Sequential(*list(net.children())[:-2],
+                                tc.nn.AdaptiveAvgPool2d(self.pool_size))
 
     def _build_classifier(self):
         flattened_size = self.channel_sizes[-1] * self.pool_size ** 2
-        return tc.nn.Sequential(tc.nn.Flatten(), tc.nn.Linear(flattened_size, self.num_labels))
+        return tc.nn.Sequential(tc.nn.Flatten(), tc.nn.Dropout(0.3),
+                                tc.nn.Linear(flattened_size, self.num_labels))
 
     def forward(self, x):
         return self.classifier(self.feature_extractor(x))
